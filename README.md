@@ -1,3 +1,12 @@
+> [!IMPORTANT]
+> **This repository is a [*nanolized*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`lz4/lz4`](https://github.com/lz4/lz4/tree/78e6fdcf6376829e9c83217ae8db38335a270aa3)** (`78e6fdcf`).
+> **−46.0% in-scope tokens** (`196,997 → 106,483`; **−60.7%** source-only incl. unselected features `269,600 → 105,925`) · **7 / 11 capabilities kept** (`scope=core`) · **31 / 31 frozen behavior checks pass** · **1 / 1 installation check passes**
+>
+> 👉 **Read [`README_NANO.md`](README_NANO.md)** for full nanolization metrics, verification evidence, differences from upstream, and known gaps, or view the **[interactive verification demo](https://nanolize.github.io/nanolize-project-page/results/lz4/)**.
+> The original upstream README is preserved below.
+
+---
+
 LZ4 - Extremely fast compression
 ================================
 
@@ -15,7 +24,7 @@ trading CPU time for improved compression ratio.
 All versions feature the same decompression speed.
 
 LZ4 is also compatible with [dictionary compression](https://github.com/facebook/zstd#the-case-for-small-data-compression),
-both at [API](lib/lz4frame.h) and [CLI](programs/lz4.1.md#operation-modifiers) (`-D`) levels.
+both at [API](lib/lz4frame.h) and [CLI](https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/programs/lz4.1.md#operation-modifiers) (`-D`) levels.
 It can ingest any input file as dictionary, though only the final 64 KB are used.
 This capability can be combined with the [Zstandard Dictionary Builder](https://github.com/facebook/zstd/blob/dev/programs/zstd.1.md#dictionary-builder),
 in order to drastically improve compression performance on small files.
@@ -117,19 +126,19 @@ Working C code samples are available in [examples/]
 (see [frameCompress.c], [fileCompress.c], [simple_buffer.c], and [streaming_api_basics.md]).
 Command-line usage is documented in [lz4(1)].
 
-[lz4_Block_format]: doc/lz4_Block_format.md
+[lz4_Block_format]: https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/doc/lz4_Block_format.md
 [Block Format Inspector]: https://lz4.org/inspector.html
-[lz4_Frame_format]: doc/lz4_Frame_format.md
+[lz4_Frame_format]: https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/doc/lz4_Frame_format.md
 [lz4.h]: lib/lz4.h
 [lz4hc.h]: lib/lz4hc.h
 [lz4frame.h]: lib/lz4frame.h
 [lz4file.h]: lib/lz4file.h
-[examples/]: examples/README.md
-[frameCompress.c]: examples/frameCompress.c
-[fileCompress.c]: examples/fileCompress.c
-[simple_buffer.c]: examples/simple_buffer.c
-[streaming_api_basics.md]: examples/streaming_api_basics.md
-[lz4(1)]: programs/lz4.1.md
+[examples/]: https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/examples/README.md
+[frameCompress.c]: https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/examples/frameCompress.c
+[fileCompress.c]: https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/examples/fileCompress.c
+[simple_buffer.c]: https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/examples/simple_buffer.c
+[streaming_api_basics.md]: https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/examples/streaming_api_basics.md
+[lz4(1)]: https://github.com/lz4/lz4/blob/78e6fdcf6376829e9c83217ae8db38335a270aa3/programs/lz4.1.md
 
 
 Other source versions

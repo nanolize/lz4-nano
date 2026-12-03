@@ -31,195 +31,143 @@
  * - LZ4 homepage : http://www.lz4.org
  * - LZ4 source repository : https://github.com/lz4/lz4
  */
+
 #include <string.h>
-#include <assert.h>
-#include "lz4.h"
+#include "lz4.h"   /* LZ4_FREESTANDING selects LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION there */
 #include "lz4file.h"
 
-/* =====   Memory routines   ===== */
-/* custom functions if provided (LZ4F_readOpen_advanced(), LZ4F_writeOpen_advanced()),
- * otherwise malloc() and free(), or LZ4_malloc() and LZ4_free()
- * when lz4 is compiled with LZ4_USER_MEMORY_FUNCTIONS (see lz4.c),
- * and none with LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION */
+/* allocator used where LZ4F_CustomMem names none */
 #if defined(LZ4_USER_MEMORY_FUNCTIONS)
 void* LZ4_malloc(size_t s);
 void  LZ4_free(void* p);
 #  define LZ4FILE_MALLOC(s)    LZ4_malloc(s)
 #  define LZ4FILE_FREE(p)      LZ4_free(p)
 #elif defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
-#  define LZ4FILE_MALLOC(s)    NULL   /* no default allocator */
+#  define LZ4FILE_MALLOC(s)    NULL
 #  define LZ4FILE_FREE(p)      ((void)(p))
 #else
-#  include <stdlib.h>   /* malloc, free */
+#  include <stdlib.h>
 #  define LZ4FILE_MALLOC(s)    malloc(s)
 #  define LZ4FILE_FREE(p)      free(p)
 #endif
 
-static void* fileMalloc(size_t s, LZ4F_CustomMem cmem)
+static void* LZ4FILE_alloc(size_t size, LZ4F_CustomMem cmem)
 {
-  if (cmem.customAlloc != NULL) return cmem.customAlloc(cmem.opaqueState, s);
-  return LZ4FILE_MALLOC(s);
+    if (cmem.customAlloc) return cmem.customAlloc(cmem.opaqueState, size);
+    return LZ4FILE_MALLOC(size);
 }
 
-static void fileFree(void* p, LZ4F_CustomMem cmem)
+static void LZ4FILE_release(void* p, LZ4F_CustomMem cmem)
 {
-  if (p == NULL) return;
-  if (cmem.customFree != NULL) cmem.customFree(cmem.opaqueState, p);
-  else LZ4FILE_FREE(p);
+    if (!p) return;
+    if (cmem.customFree) cmem.customFree(cmem.opaqueState, p);
+    else LZ4FILE_FREE(p);
 }
 
-/* =====   Error Handling   ===== */
-static LZ4F_errorCode_t returnErrorCode(LZ4F_errorCodes code)
-{
-    return (LZ4F_errorCode_t)-(ptrdiff_t)code;
-}
+#define LZ4FILE_ERR(name) ((LZ4F_errorCode_t)-(ptrdiff_t)LZ4F_ERROR_##name)
 
-#undef RETURN_ERROR
-#define RETURN_ERROR(e) return returnErrorCode(LZ4F_ERROR_ ## e)
+typedef unsigned long long LZ4FILE_pos;
 
-/* =====    Read API Implementation    ===== */
 
-/* Resume points : positions where decoding can restart, recorded while reading :
- * frame starts, and block starts within frames using independent blocks.
- * They are spaced by at least LZ4F_RESUME_SPAN bytes of decoded data, to bound memory usage.
- * The start of file is an implicit resume point. */
+/* ---   Reading   --- */
+
+/* Positions where decoding can restart, recorded while reading, at least LZ4FILE_RESUME_SPAN decoded bytes apart :
+ * starts of frames, and starts of blocks within frames of independent blocks. The start of the file is implied. */
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-#  define LZ4F_RESUME_SPAN 64           /* resume points within small fuzzing inputs */
+#  define LZ4FILE_RESUME_SPAN 64
 #else
-#  define LZ4F_RESUME_SPAN (1 << 20)
+#  define LZ4FILE_RESUME_SPAN (1 << 20)
 #endif
-#define LZ4F_SKIP_BUFFER_SIZE (64 << 10)
-#define LZ4F_SKIPPABLE_HEADER_SIZE 8   /* magic number, frame size : the shortest complete frame */
+#define LZ4FILE_SKIP_BUFFER_SIZE (64 << 10)
+#define LZ4FILE_SHORTEST_FRAME 8   /* a skippable frame without content */
 
 typedef struct {
-  unsigned long long cPos;       /* position within compressed data : start of a frame, or of a block */
-  unsigned long long dPos;       /* matching position within decoded data */
-  unsigned long long frameDPos;  /* block start : position of its frame within decoded data */
-  LZ4F_frameInfo_t frameInfo;    /* block start : parameters of its frame */
-  int isBlockStart;
-} LZ4F_resumePoint;
+    LZ4FILE_pos cPos;         /* within compressed data : first byte of a frame, or of a block header */
+    LZ4FILE_pos dPos;         /* the same place within decoded data */
+    LZ4FILE_pos frameDPos;    /* block : where its frame starts within decoded data */
+    LZ4F_frameInfo_t frameInfo;   /* block : parameters of its frame */
+    int isBlock;
+} LZ4FILE_resumePoint;
 
 struct LZ4_readFile_s {
-  LZ4F_dctx* dctxPtr;
-  FILE* fp;
-  LZ4_byte* srcBuf;
-  size_t srcBufNext;
-  size_t srcBufSize;
-  size_t srcBufMaxSize;
-  unsigned long long srcBufPos;   /* position of srcBuf within compressed data */
-  unsigned long long decodedPos;  /* reading position within decoded data */
-  unsigned long long frameDPos;   /* position of current frame within decoded data */
-  size_t hint;                    /* input expected by the decoder, up to the end of next block header : 0 between frames */
-  LZ4F_errorCode_t error;         /* decoding error : the decoder can't continue, until restartFrom() */
-  int seekable;
-  LZ4F_resumePoint* points;
-  size_t nbPoints;
-  size_t pointsCapacity;
-  LZ4_byte* skipBuf;              /* receives data skipped by LZ4F_seek() */
-  LZ4F_CustomMem cmem;
+    LZ4F_dctx* dctx;
+    FILE* fp;
+    unsigned char* src;       /* compressed data read from fp */
+    size_t srcNext;           /* first byte of it not decoded yet */
+    size_t srcSize;
+    size_t srcCapacity;
+    LZ4FILE_pos srcPos;       /* position of src within compressed data */
+    LZ4FILE_pos decodedPos;   /* reading position within decoded data */
+    LZ4FILE_pos frameDPos;    /* where the current frame starts within decoded data */
+    size_t hint;              /* input the decoder expects, up to the end of the next block header ; 0 between frames */
+    LZ4F_errorCode_t error;   /* decoding error : the decoder is stuck until restartFrom() */
+    int seekable;
+    LZ4FILE_resumePoint* points;   /* by increasing positions */
+    size_t nbPoints;
+    size_t pointsCapacity;
+    unsigned char* skipBuf;   /* where LZ4F_seek() decodes what it skips */
+    LZ4F_CustomMem cmem;
 };
 
-static void freeReadFileResources(LZ4_readFile_t* lz4fRead)
+LZ4F_errorCode_t LZ4F_readClose(LZ4_readFile_t* lz4fRead)
 {
-  if (lz4fRead==NULL) return;
-  LZ4F_freeDecompressionContext(lz4fRead->dctxPtr);
-  fileFree(lz4fRead->srcBuf, lz4fRead->cmem);
-  fileFree(lz4fRead->points, lz4fRead->cmem);
-  fileFree(lz4fRead->skipBuf, lz4fRead->cmem);
-  fileFree(lz4fRead, lz4fRead->cmem);
+    if (!lz4fRead) return LZ4FILE_ERR(parameter_null);
+    LZ4F_freeDecompressionContext(lz4fRead->dctx);
+    LZ4FILE_release(lz4fRead->src, lz4fRead->cmem);
+    LZ4FILE_release(lz4fRead->points, lz4fRead->cmem);
+    LZ4FILE_release(lz4fRead->skipBuf, lz4fRead->cmem);
+    LZ4FILE_release(lz4fRead, lz4fRead->cmem);
+    return LZ4F_OK_NoError;
 }
 
-static LZ4F_errorCode_t readAndParseHeader(LZ4_readFile_t* readFile, FILE* fp)
+/* reads the first frame header, and sizes src for the blocks of that frame */
+static LZ4F_errorCode_t LZ4FILE_readHeader(LZ4_readFile_t* r)
 {
-    char headerBuf[LZ4F_HEADER_SIZE_MAX];
-    LZ4F_frameInfo_t frameInfo;
-    size_t consumedSize;
+    unsigned char header[LZ4F_HEADER_SIZE_MAX];
+    LZ4F_frameInfo_t info;
+    size_t const loaded = fread(header, 1, sizeof(header), r->fp);
+    size_t consumed = loaded;
+    size_t result;
 
-    /* Read the header from file */
-    const size_t bytesRead = fread(headerBuf, 1, sizeof(headerBuf), fp);
-    if (bytesRead < LZ4F_SKIPPABLE_HEADER_SIZE) {
-        RETURN_ERROR(io_read);
-    }
+    if (loaded < LZ4FILE_SHORTEST_FRAME) return LZ4FILE_ERR(io_read);
+    result = LZ4F_getFrameInfo(r->dctx, &info, header, &consumed);
+    if (LZ4F_isError(result)) return result;
+    r->hint = result;
+    /* a frame which isn't skippable has an endMark at least */
+    if ((info.frameType != LZ4F_skippableFrame) && (loaded < LZ4F_HEADER_SIZE_MIN + LZ4F_ENDMARK_SIZE))
+        return LZ4FILE_ERR(io_read);
 
-    /* Parse frame information */
-    consumedSize = bytesRead;
-    { const size_t result = LZ4F_getFrameInfo(readFile->dctxPtr, &frameInfo, headerBuf, &consumedSize);
-      if (LZ4F_isError(result)) {
-          return result;
-      }
-      readFile->hint = result;
-    }
-    /* A normal frame needs an end mark, while an empty skippable frame is only its header. */
-    if (frameInfo.frameType != LZ4F_skippableFrame
-      && bytesRead < LZ4F_HEADER_SIZE_MIN + LZ4F_ENDMARK_SIZE) {
-        RETURN_ERROR(io_read);
-    }
-
-    /* Determine buffer size based on block size */
-    { const size_t blockSize = LZ4F_getBlockSize(frameInfo.blockSizeID);
-      if (LZ4F_isError(blockSize)) {
-          RETURN_ERROR(maxBlockSize_invalid);
-      }
-      readFile->srcBufMaxSize = blockSize;
-    }
-
-    /* Allocate source buffer */
-    assert(readFile->srcBuf == NULL); /* Should be NULL from creation */
-    readFile->srcBuf = (LZ4_byte*)fileMalloc(readFile->srcBufMaxSize, readFile->cmem);
-    if (readFile->srcBuf == NULL) {
-        RETURN_ERROR(allocation_failed);
-    }
-
-    /* Store remaining header data in buffer */
-    readFile->srcBufPos = consumedSize;
-    readFile->srcBufSize = bytesRead - consumedSize;
-    if (readFile->srcBufSize > 0) {
-        memcpy(readFile->srcBuf, headerBuf + consumedSize, readFile->srcBufSize);
-    }
-    readFile->srcBufNext = 0;
-
+    r->srcCapacity = LZ4F_getBlockSize(info.blockSizeID);
+    if (LZ4F_isError(r->srcCapacity)) return LZ4FILE_ERR(maxBlockSize_invalid);
+    r->src = (unsigned char*)LZ4FILE_alloc(r->srcCapacity, r->cmem);
+    if (!r->src) return LZ4FILE_ERR(allocation_failed);
+    r->srcPos = consumed;
+    r->srcSize = loaded - consumed;
+    memcpy(r->src, header + consumed, r->srcSize);
     return LZ4F_OK_NoError;
 }
 
 LZ4F_errorCode_t LZ4F_readOpen_advanced(LZ4_readFile_t** lz4fRead, FILE* fp, LZ4F_CustomMem customMem)
 {
-    LZ4_readFile_t* readFile;
+    LZ4_readFile_t* r;
+    LZ4F_errorCode_t result;
+    if (!lz4fRead) return LZ4FILE_ERR(parameter_null);
+    *lz4fRead = NULL;
+    if (!fp) return LZ4FILE_ERR(parameter_null);
 
-    /* Validate parameters */
-    if (lz4fRead == NULL) {
-        RETURN_ERROR(parameter_null);
+    r = (LZ4_readFile_t*)LZ4FILE_alloc(sizeof(*r), customMem);
+    if (!r) return LZ4FILE_ERR(allocation_failed);
+    memset(r, 0, sizeof(*r));
+    r->cmem = customMem;
+    r->fp = fp;
+    r->seekable = (ftell(fp) != -1L);   /* a pipe has no position */
+    r->dctx = LZ4F_createDecompressionContext_advanced(customMem, LZ4F_VERSION);
+    result = r->dctx ? LZ4FILE_readHeader(r) : LZ4FILE_ERR(allocation_failed);
+    if (LZ4F_isError(result)) {
+        LZ4F_readClose(r);
+        return result;
     }
-    *lz4fRead = NULL;   /* in case of failure */
-    if (fp == NULL) {
-        RETURN_ERROR(parameter_null);
-    }
-
-    /* Allocate read file structure */
-    readFile = (LZ4_readFile_t*)fileMalloc(sizeof(LZ4_readFile_t), customMem);
-    if (readFile == NULL) {
-        RETURN_ERROR(allocation_failed);
-    }
-    memset(readFile, 0, sizeof(*readFile));
-    readFile->cmem = customMem;
-
-    readFile->fp = fp;
-    readFile->seekable = (ftell(fp) != -1L);   /* no position on pipes */
-
-    /* Initialize decompression context */
-    readFile->dctxPtr = LZ4F_createDecompressionContext_advanced(customMem, LZ4F_VERSION);
-    if (readFile->dctxPtr == NULL) {
-        freeReadFileResources(readFile);
-        RETURN_ERROR(allocation_failed);
-    }
-
-    /* Read and parse the header */
-    { LZ4F_errorCode_t const result = readAndParseHeader(readFile, fp);
-      if (LZ4F_isError(result)) {
-          freeReadFileResources(readFile);
-          return result;
-    } }
-
-    *lz4fRead = readFile;
+    *lz4fRead = r;
     return LZ4F_OK_NoError;
 }
 
@@ -228,398 +176,266 @@ LZ4F_errorCode_t LZ4F_readOpen(LZ4_readFile_t** lz4fRead, FILE* fp)
     return LZ4F_readOpen_advanced(lz4fRead, fp, LZ4F_defaultCMem);
 }
 
-/* records a resume point at current decoded position, if far enough from the previous one.
- * Points are appended in increasing order : decoding again a part already indexed records nothing.
- * The index is optional : on allocation failure, the point is just not recorded.
- * @frameInfo : NULL for a frame start */
-static void addResumePoint(LZ4_readFile_t* lz4fRead, unsigned long long cPos, const LZ4F_frameInfo_t* frameInfo)
+/* Records the current decoded position as a resume point, when far enough after the last one : a part decoded
+ * again records nothing. A failed allocation only loses the point. @info : NULL at a frame start. */
+static void LZ4FILE_addResumePoint(LZ4_readFile_t* r, LZ4FILE_pos cPos, const LZ4F_frameInfo_t* info)
 {
-  unsigned long long const lastDPos = lz4fRead->nbPoints ? lz4fRead->points[lz4fRead->nbPoints-1].dPos : 0;
-  LZ4F_resumePoint* p;
-  if (lz4fRead->decodedPos < lastDPos + LZ4F_RESUME_SPAN) return;
-  if (lz4fRead->nbPoints == lz4fRead->pointsCapacity) {
-    size_t const newCapacity = lz4fRead->pointsCapacity ? 2 * lz4fRead->pointsCapacity : 64;
-    LZ4F_resumePoint* const newPoints = (LZ4F_resumePoint*)fileMalloc(newCapacity * sizeof(*newPoints), lz4fRead->cmem);   /* no realloc() among user functions */
-    if (newPoints == NULL) return;
-    if (lz4fRead->nbPoints) memcpy(newPoints, lz4fRead->points, lz4fRead->nbPoints * sizeof(*newPoints));
-    fileFree(lz4fRead->points, lz4fRead->cmem);
-    lz4fRead->points = newPoints;
-    lz4fRead->pointsCapacity = newCapacity;
-  }
-  p = lz4fRead->points + lz4fRead->nbPoints++;
-  memset(p, 0, sizeof(*p));
-  p->cPos = cPos;
-  p->dPos = lz4fRead->decodedPos;
-  p->frameDPos = lz4fRead->frameDPos;
-  p->isBlockStart = (frameInfo != NULL);
-  if (frameInfo != NULL) p->frameInfo = *frameInfo;
+    LZ4FILE_pos const lastDPos = r->nbPoints ? r->points[r->nbPoints - 1].dPos : 0;
+    LZ4FILE_resumePoint* p;
+    if (r->decodedPos < lastDPos + LZ4FILE_RESUME_SPAN) return;
+    if (r->nbPoints == r->pointsCapacity) {
+        size_t const capacity = r->pointsCapacity ? 2 * r->pointsCapacity : 64;
+        p = (LZ4FILE_resumePoint*)LZ4FILE_alloc(capacity * sizeof(*p), r->cmem);
+        if (!p) return;
+        if (r->nbPoints) memcpy(p, r->points, r->nbPoints * sizeof(*p));
+        LZ4FILE_release(r->points, r->cmem);
+        r->points = p;
+        r->pointsCapacity = capacity;
+    }
+    p = r->points + r->nbPoints++;
+    memset(p, 0, sizeof(*p));
+    p->cPos = cPos;
+    p->dPos = r->decodedPos;
+    p->frameDPos = r->frameDPos;
+    if (info) {
+        p->isBlock = 1;
+        p->frameInfo = *info;
+    }
 }
 
-/* the current frame isn't finished : input can't end here */
-static int frameInProgress(const LZ4_readFile_t* lz4fRead)
+/* what the decoder gets at once : up to the end of the next block header, or the shortest header of a next frame */
+static size_t LZ4FILE_inputLimit(const LZ4_readFile_t* r)
 {
-  return lz4fRead->hint != 0;
-}
-
-/* input provided at once to the decoder : up to the end of next block header,
- * or the minimal header of next frame */
-static size_t inputLimit(const LZ4_readFile_t* lz4fRead)
-{
-  return frameInProgress(lz4fRead) ? lz4fRead->hint : LZ4F_HEADER_SIZE_MIN;
-}
-
-/* updates the reading state after LZ4F_decompress() consumed @consumed bytes out of @provided,
- * and records resume points */
-static void trackPosition(LZ4_readFile_t* lz4fRead, size_t decStatus, size_t provided, size_t consumed)
-{
-  unsigned long long const cPos = lz4fRead->srcBufPos + lz4fRead->srcBufNext;
-  if (decStatus == 0) {   /* end of frame : next frame starts here */
-    lz4fRead->hint = 0;
-    lz4fRead->frameDPos = lz4fRead->decodedPos;
-    addResumePoint(lz4fRead, cPos, NULL);
-    return;
-  }
-  /* exactly the hinted input was consumed, and next hint covers a block :
-   * decoding stopped right after a block header */
-  if (consumed == provided && provided == inputLimit(lz4fRead) && decStatus > LZ4F_BLOCK_HEADER_SIZE) {
-    LZ4F_frameInfo_t frameInfo;
-    size_t noInput = 0;
-    /* fails within a frame header, which isn't followed by a block header yet */
-    if (!LZ4F_isError(LZ4F_getFrameInfo(lz4fRead->dctxPtr, &frameInfo, NULL, &noInput))
-      && frameInfo.frameType == LZ4F_frame
-      && frameInfo.blockMode == LZ4F_blockIndependent)
-      addResumePoint(lz4fRead, cPos - LZ4F_BLOCK_HEADER_SIZE, &frameInfo);
-  }
-  lz4fRead->hint = decStatus;
+    return r->hint ? r->hint : LZ4F_HEADER_SIZE_MIN;
 }
 
 size_t LZ4F_read(LZ4_readFile_t* lz4fRead, void* buf, size_t size)
 {
-  LZ4_byte* outPtr = (LZ4_byte*)buf;
-  size_t totalBytesRead = 0;
+    LZ4_readFile_t* const r = lz4fRead;
+    size_t total = 0;
+    if (!r || !buf) return LZ4FILE_ERR(parameter_null);
+    if (LZ4F_isError(r->error)) return r->error;
 
-  if (lz4fRead == NULL || buf == NULL)
-    RETURN_ERROR(parameter_null);
-  if (LZ4F_isError(lz4fRead->error))
-    return lz4fRead->error;
+    while (total < size) {
+        size_t provided, consumed, produced = size - total;
+        size_t status;
+        LZ4FILE_pos cPos;
 
-  while (totalBytesRead < size) {
-    size_t srcBytes = lz4fRead->srcBufSize - lz4fRead->srcBufNext;
-    size_t dstBytes = size - totalBytesRead;
-    size_t provided;
-
-    if (srcBytes == 0) {
-      size_t bytesRead;
-      lz4fRead->srcBufPos += lz4fRead->srcBufSize;
-      lz4fRead->srcBufSize = 0;
-      lz4fRead->srcBufNext = 0;
-      bytesRead = fread(lz4fRead->srcBuf, 1, lz4fRead->srcBufMaxSize, lz4fRead->fp);
-      if (bytesRead == 0) {
-        if (ferror(lz4fRead->fp) || frameInProgress(lz4fRead)) {
-          RETURN_ERROR(io_read);   /* read error, or input ends within a frame */
+        if (r->srcNext == r->srcSize) {
+            r->srcPos += r->srcSize;
+            r->srcNext = 0;
+            r->srcSize = fread(r->src, 1, r->srcCapacity, r->fp);
+            if (!r->srcSize) {
+                /* a read error, or a file which ends within a frame */
+                if (ferror(r->fp) || r->hint) return LZ4FILE_ERR(io_read);
+                break;
+            }
         }
-        break; /* end of input reached */
-      }
-      /* success: ret > 0*/
-      lz4fRead->srcBufSize = bytesRead;
-      srcBytes = lz4fRead->srcBufSize;
+        provided = r->srcSize - r->srcNext;
+        if (provided > LZ4FILE_inputLimit(r)) provided = LZ4FILE_inputLimit(r);
+        consumed = provided;
+        status = LZ4F_decompress(r->dctx, (char*)buf + total, &produced, r->src + r->srcNext, &consumed, NULL);
+        if (LZ4F_isError(status)) {
+            r->error = status;
+            return status;
+        }
+        r->srcNext += consumed;
+        r->decodedPos += produced;
+        total += produced;
+        cPos = r->srcPos + r->srcNext;
+
+        if (!status) {   /* a frame ended : the next one starts here */
+            r->frameDPos = r->decodedPos;
+            LZ4FILE_addResumePoint(r, cPos, NULL);
+        } else if ((consumed == provided) && (provided == LZ4FILE_inputLimit(r)) && (status > LZ4F_BLOCK_HEADER_SIZE)) {
+            /* all of the hinted input is consumed, and a block is expected : it stopped right after a block header.
+             * (after a frame header there is no block header yet, and LZ4F_getFrameInfo() fails) */
+            LZ4F_frameInfo_t info;
+            size_t noInput = 0;
+            if ( !LZ4F_isError(LZ4F_getFrameInfo(r->dctx, &info, NULL, &noInput))
+              && (info.frameType == LZ4F_frame) && (info.blockMode == LZ4F_blockIndependent) )
+                LZ4FILE_addResumePoint(r, cPos - LZ4F_BLOCK_HEADER_SIZE, &info);
+        }
+        r->hint = status;
     }
+    return total;
+}
 
-    /* provide at most the hinted amount : decoding then stops right after each block header */
-    if (srcBytes > inputLimit(lz4fRead)) srcBytes = inputLimit(lz4fRead);
-    provided = srcBytes;
-
-    { size_t const decStatus = LZ4F_decompress(
-                          lz4fRead->dctxPtr,
-                          outPtr, &dstBytes,
-                          lz4fRead->srcBuf + lz4fRead->srcBufNext,
-                          &srcBytes,
-                          NULL);
-      if (LZ4F_isError(decStatus)) {
-          lz4fRead->error = decStatus;   /* the dctx can't be used again before a reset */
-          return decStatus;
-      }
-      lz4fRead->srcBufNext += srcBytes;
-      lz4fRead->decodedPos += dstBytes;
-      totalBytesRead += dstBytes;
-      outPtr += dstBytes;
-      trackPosition(lz4fRead, decStatus, provided, srcBytes);
+/* decoding restarts from @p ; NULL : from the start of the file */
+static LZ4F_errorCode_t LZ4FILE_restartFrom(LZ4_readFile_t* r, const LZ4FILE_resumePoint* p)
+{
+    LZ4FILE_pos const cPos = p ? p->cPos : 0;
+    long long delta = (long long)cPos - (long long)(r->srcPos + r->srcSize);   /* from where fp is */
+    if (!r->seekable) return LZ4FILE_ERR(io_read);
+    while (delta) {   /* by steps which fit a 32-bit long */
+        long const stepMax = 1L << 30;
+        long const step = (delta > stepMax) ? stepMax : (delta < -stepMax) ? -stepMax : (long)delta;
+        if (fseek(r->fp, step, SEEK_CUR)) return LZ4FILE_ERR(io_read);
+        delta -= step;
     }
-  }
-
-  return totalBytesRead;
-}
-
-/* moves @fp by @delta bytes : fseek() offsets are long, which may be 32-bit */
-static int fseekRelative(FILE* fp, long long delta)
-{
-  long const stepMax = 1L << 30;
-  while (delta != 0) {
-    long const step = (delta > stepMax) ? stepMax : (delta < -stepMax) ? -stepMax : (long)delta;
-    if (fseek(fp, step, SEEK_CUR) != 0) return -1;
-    delta -= step;
-  }
-  return 0;
-}
-
-/* @return : last resume point at or before @pos within decoded data, or NULL for start of file */
-static const LZ4F_resumePoint* findResumePoint(const LZ4_readFile_t* lz4fRead, unsigned long long pos)
-{
-  size_t lo = 0, hi = lz4fRead->nbPoints;
-  while (lo < hi) {   /* first point beyond @pos is within [lo, hi] */
-    size_t const mid = lo + (hi - lo) / 2;
-    if (lz4fRead->points[mid].dPos <= pos) lo = mid + 1; else hi = mid;
-  }
-  return lo ? lz4fRead->points + lo - 1 : NULL;
-}
-
-/* restarts decoding from resume point @p (NULL : start of file) */
-static LZ4F_errorCode_t restartFrom(LZ4_readFile_t* lz4fRead, const LZ4F_resumePoint* p)
-{
-  unsigned long long const cPos = p ? p->cPos : 0;
-  unsigned long long const filePos = lz4fRead->srcBufPos + lz4fRead->srcBufSize;
-  if (!lz4fRead->seekable || fseekRelative(lz4fRead->fp, (long long)cPos - (long long)filePos))
-    RETURN_ERROR(io_read);
-  lz4fRead->srcBufPos = cPos;
-  lz4fRead->srcBufSize = 0;
-  lz4fRead->srcBufNext = 0;
-  lz4fRead->decodedPos = p ? p->dPos : 0;
-  if (p && p->isBlockStart) {
-    size_t const result = LZ4F_resumeFrame(lz4fRead->dctxPtr, &p->frameInfo, p->dPos - p->frameDPos, NULL, 0);
-    if (LZ4F_isError(result)) return result;
-    lz4fRead->hint = LZ4F_BLOCK_HEADER_SIZE;
-    lz4fRead->frameDPos = p->frameDPos;
-  } else {
-    LZ4F_resetDecompressionContext(lz4fRead->dctxPtr);
-    lz4fRead->hint = 0;
-    lz4fRead->frameDPos = lz4fRead->decodedPos;
-  }
-  lz4fRead->error = LZ4F_OK_NoError;
-  return LZ4F_OK_NoError;
+    r->srcPos = cPos;
+    r->srcSize = 0;
+    r->srcNext = 0;
+    r->decodedPos = p ? p->dPos : 0;
+    r->frameDPos = r->decodedPos;
+    r->hint = 0;
+    if (p && p->isBlock) {
+        size_t const result = LZ4F_resumeFrame(r->dctx, &p->frameInfo, p->dPos - p->frameDPos, NULL, 0);
+        if (LZ4F_isError(result)) return result;
+        r->hint = LZ4F_BLOCK_HEADER_SIZE;
+        r->frameDPos = p->frameDPos;
+    } else {
+        LZ4F_resetDecompressionContext(r->dctx);
+    }
+    r->error = LZ4F_OK_NoError;
+    return LZ4F_OK_NoError;
 }
 
 LZ4F_errorCode_t LZ4F_seek(LZ4_readFile_t* lz4fRead, long long offset, int origin)
 {
-  unsigned long long target;
+    LZ4_readFile_t* const r = lz4fRead;
+    LZ4FILE_pos target;
+    if (!r) return LZ4FILE_ERR(parameter_null);
 
-  if (lz4fRead == NULL)
-    RETURN_ERROR(parameter_null);
+    if (origin == SEEK_SET) {
+        if (offset < 0) return LZ4FILE_ERR(parameter_invalid);
+        target = (LZ4FILE_pos)offset;
+    } else if (origin == SEEK_CUR) {
+        if ((offset < 0) && ((LZ4FILE_pos)-(offset + 1) >= r->decodedPos))
+            return LZ4FILE_ERR(parameter_invalid);   /* before the start */
+        target = r->decodedPos + (LZ4FILE_pos)offset;
+    } else {
+        return LZ4FILE_ERR(parameter_invalid);
+    }
 
-  switch (origin) {
-  case SEEK_SET:
-    if (offset < 0) RETURN_ERROR(parameter_invalid);
-    target = (unsigned long long)offset;
-    break;
-  case SEEK_CUR:
-    if (offset < 0 && (unsigned long long)-(offset + 1) >= lz4fRead->decodedPos)
-      RETURN_ERROR(parameter_invalid);   /* before start */
-    target = lz4fRead->decodedPos + (unsigned long long)offset;
-    break;
-  default:   /* SEEK_END is not supported */
-    RETURN_ERROR(parameter_invalid);
-  }
+    /* last resume point at or before the target : needed backward, and saves decoding forward */
+    {   size_t lo = 0, hi = r->nbPoints;
+        const LZ4FILE_resumePoint* p;
+        while (lo < hi) {
+            size_t const mid = lo + (hi - lo) / 2;
+            if (r->points[mid].dPos <= target) lo = mid + 1; else hi = mid;
+        }
+        p = lo ? r->points + lo - 1 : NULL;
+        if ((target < r->decodedPos) || (p && (p->dPos > r->decodedPos) && r->seekable)) {
+            LZ4F_errorCode_t const result = LZ4FILE_restartFrom(r, p);
+            if (LZ4F_isError(result)) return result;
+        }
+    }
 
-  /* restart from closest resume point : required backward, and avoids decoding forward */
-  { const LZ4F_resumePoint* const p = findResumePoint(lz4fRead, target);
-    if (target < lz4fRead->decodedPos) {
-      LZ4F_errorCode_t const result = restartFrom(lz4fRead, p);
-      if (LZ4F_isError(result)) return result;
-    } else if (p != NULL && p->dPos > lz4fRead->decodedPos && lz4fRead->seekable) {
-      LZ4F_errorCode_t const result = restartFrom(lz4fRead, p);
-      if (LZ4F_isError(result)) return result;
-  } }
-
-  /* decode and discard up to target */
-  if (lz4fRead->decodedPos < target && lz4fRead->skipBuf == NULL) {
-    lz4fRead->skipBuf = (LZ4_byte*)fileMalloc(LZ4F_SKIP_BUFFER_SIZE, lz4fRead->cmem);
-    if (lz4fRead->skipBuf == NULL) RETURN_ERROR(allocation_failed);
-  }
-  while (lz4fRead->decodedPos < target) {
-    unsigned long long const remaining = target - lz4fRead->decodedPos;
-    size_t const toRead = (remaining < LZ4F_SKIP_BUFFER_SIZE) ? (size_t)remaining : LZ4F_SKIP_BUFFER_SIZE;
-    size_t const result = LZ4F_read(lz4fRead, lz4fRead->skipBuf, toRead);
-    if (LZ4F_isError(result)) return result;
-    if (result == 0) RETURN_ERROR(parameter_invalid);   /* beyond end of decoded data */
-  }
-  return LZ4F_OK_NoError;
+    if ((r->decodedPos < target) && !r->skipBuf) {
+        r->skipBuf = (unsigned char*)LZ4FILE_alloc(LZ4FILE_SKIP_BUFFER_SIZE, r->cmem);
+        if (!r->skipBuf) return LZ4FILE_ERR(allocation_failed);
+    }
+    while (r->decodedPos < target) {
+        LZ4FILE_pos const remaining = target - r->decodedPos;
+        size_t const result = LZ4F_read(r, r->skipBuf,
+                (remaining < LZ4FILE_SKIP_BUFFER_SIZE) ? (size_t)remaining : LZ4FILE_SKIP_BUFFER_SIZE);
+        if (LZ4F_isError(result)) return result;
+        if (!result) return LZ4FILE_ERR(parameter_invalid);   /* beyond the end */
+    }
+    return LZ4F_OK_NoError;
 }
 
 unsigned long long LZ4F_tell(const LZ4_readFile_t* lz4fRead)
 {
-  return lz4fRead ? lz4fRead->decodedPos : 0;
+    return lz4fRead ? lz4fRead->decodedPos : 0;
 }
 
-LZ4F_errorCode_t LZ4F_readClose(LZ4_readFile_t* lz4fRead)
-{
-  if (lz4fRead == NULL)
-    RETURN_ERROR(parameter_null);
-  freeReadFileResources(lz4fRead);
-  return LZ4F_OK_NoError;
-}
 
-/* =====   write API   ===== */
+/* ---   Writing   --- */
 
 struct LZ4_writeFile_s {
-  LZ4F_cctx* cctxPtr;
-  FILE* fp;
-  LZ4_byte* dstBuf;
-  size_t maxWriteSize;
-  size_t dstBufMaxSize;
-  LZ4F_errorCode_t errCode;
-  LZ4F_CustomMem cmem;
+    LZ4F_cctx* cctx;
+    FILE* fp;
+    unsigned char* dst;
+    size_t dstCapacity;       /* LZ4F_compressBound() of a chunk */
+    size_t chunkSize;         /* most input given to one LZ4F_compressUpdate() : a block */
+    LZ4F_errorCode_t error;   /* of a failed LZ4F_write() */
+    LZ4F_CustomMem cmem;
 };
 
-static void freeWriteFileResources(LZ4_writeFile_t* state)
+static void LZ4FILE_freeWriter(LZ4_writeFile_t* w)
 {
-  if (state == NULL) return;
-  LZ4F_freeCompressionContext(state->cctxPtr);
-  fileFree(state->dstBuf, state->cmem);
-  fileFree(state, state->cmem);
-}
-
-static LZ4F_errorCode_t writeHeader(LZ4_writeFile_t* writeFile,
-                  FILE* fp,
-            const LZ4F_preferences_t* prefsPtr)
-{
-  LZ4_byte headerBuf[LZ4F_HEADER_SIZE_MAX];
-
-  /* Generate header */
-  LZ4F_errorCode_t const headerSize = LZ4F_compressBegin(writeFile->cctxPtr,
-                                  headerBuf, LZ4F_HEADER_SIZE_MAX, prefsPtr);
-  if (LZ4F_isError(headerSize)) {
-    return headerSize;
-  }
-
-  /* Write header to file */
-  if (headerSize != fwrite(headerBuf, 1, headerSize, fp)) {
-    RETURN_ERROR(io_write);
-  }
-
-  return LZ4F_OK_NoError;
+    LZ4F_freeCompressionContext(w->cctx);
+    LZ4FILE_release(w->dst, w->cmem);
+    LZ4FILE_release(w, w->cmem);
 }
 
 LZ4F_errorCode_t LZ4F_writeOpen_advanced(LZ4_writeFile_t** lz4fWrite, FILE* fp, const LZ4F_preferences_t* prefsPtr,
                                          LZ4F_CustomMem customMem)
 {
-  LZ4_writeFile_t* writeFile;
-  size_t blockSize;
+    LZ4_writeFile_t* w;
+    size_t const blockSize = LZ4F_getBlockSize(prefsPtr ? prefsPtr->frameInfo.blockSizeID : LZ4F_default);
+    LZ4F_errorCode_t result = LZ4FILE_ERR(allocation_failed);
+    if (!lz4fWrite) return LZ4FILE_ERR(parameter_null);
+    *lz4fWrite = NULL;
+    if (!fp) return LZ4FILE_ERR(parameter_null);
+    if (LZ4F_isError(blockSize)) return LZ4FILE_ERR(maxBlockSize_invalid);
 
-  if (lz4fWrite == NULL)
-      RETURN_ERROR(parameter_null);
-  *lz4fWrite = NULL;   /* in case of failure */
-  if (fp == NULL)
-      RETURN_ERROR(parameter_null);
-
-  /* Validate block size */
-  { LZ4F_blockSizeID_t const blockSizeID = prefsPtr ? prefsPtr->frameInfo.blockSizeID : LZ4F_default;
-    blockSize = LZ4F_getBlockSize(blockSizeID);
-    if (LZ4F_isError(blockSize)) {
-        RETURN_ERROR(maxBlockSize_invalid);
-  } }
-
-  /* Allocate write file structure */
-  writeFile = (LZ4_writeFile_t*)fileMalloc(sizeof(LZ4_writeFile_t), customMem);
-  if (writeFile == NULL) {
-    RETURN_ERROR(allocation_failed);
-  }
-  memset(writeFile, 0, sizeof(*writeFile));
-  writeFile->cmem = customMem;
-  writeFile->fp = fp;
-  writeFile->errCode = LZ4F_OK_NoError;
-  writeFile->maxWriteSize = blockSize;
-
-  /* Calculate and allocate destination buffer */
-  writeFile->dstBufMaxSize = LZ4F_compressBound(blockSize, prefsPtr);
-  writeFile->dstBuf = (LZ4_byte*)fileMalloc(writeFile->dstBufMaxSize, customMem);
-  if (writeFile->dstBuf == NULL) {
-    freeWriteFileResources(writeFile);
-    RETURN_ERROR(allocation_failed);
-  }
-
-  /* Initialize compression context */
-  writeFile->cctxPtr = LZ4F_createCompressionContext_advanced(customMem, LZ4F_VERSION);
-  if (writeFile->cctxPtr == NULL) {
-    freeWriteFileResources(writeFile);
-    RETURN_ERROR(allocation_failed);
-  }
-
-    /* Write header to file */
-  { LZ4F_errorCode_t const writeStatus = writeHeader(writeFile, fp, prefsPtr);
-    if (LZ4F_isError(writeStatus)) {
-        freeWriteFileResources(writeFile);
-        return writeStatus;
-  } }
-
-  *lz4fWrite = writeFile;
-  return LZ4F_OK_NoError;
+    w = (LZ4_writeFile_t*)LZ4FILE_alloc(sizeof(*w), customMem);
+    if (!w) return result;
+    memset(w, 0, sizeof(*w));
+    w->cmem = customMem;
+    w->fp = fp;
+    w->chunkSize = blockSize;
+    w->dstCapacity = LZ4F_compressBound(blockSize, prefsPtr);
+    w->dst = (unsigned char*)LZ4FILE_alloc(w->dstCapacity, customMem);
+    if (w->dst) w->cctx = LZ4F_createCompressionContext_advanced(customMem, LZ4F_VERSION);
+    if (w->cctx) {
+        unsigned char header[LZ4F_HEADER_SIZE_MAX];
+        result = LZ4F_compressBegin(w->cctx, header, sizeof(header), prefsPtr);
+        if (!LZ4F_isError(result))
+            result = (fwrite(header, 1, result, fp) == result) ? (size_t)LZ4F_OK_NoError : LZ4FILE_ERR(io_write);
+    }
+    if (LZ4F_isError(result)) {
+        LZ4FILE_freeWriter(w);
+        return result;
+    }
+    *lz4fWrite = w;
+    return LZ4F_OK_NoError;
 }
 
 LZ4F_errorCode_t LZ4F_writeOpen(LZ4_writeFile_t** lz4fWrite, FILE* fp, const LZ4F_preferences_t* prefsPtr)
 {
-  return LZ4F_writeOpen_advanced(lz4fWrite, fp, prefsPtr, LZ4F_defaultCMem);
+    return LZ4F_writeOpen_advanced(lz4fWrite, fp, prefsPtr, LZ4F_defaultCMem);
 }
 
 size_t LZ4F_write(LZ4_writeFile_t* lz4fWrite, const void* buf, size_t size)
 {
-  const LZ4_byte* p = (const LZ4_byte*)buf;
-  size_t remainingBytes = size;
+    LZ4_writeFile_t* const w = lz4fWrite;
+    size_t done = 0;
+    if (!w || !buf) return LZ4FILE_ERR(parameter_null);
 
-  /* Validate parameters */
-  if (lz4fWrite == NULL || buf == NULL)
-    RETURN_ERROR(parameter_null);
-
-  while (remainingBytes) {
-    size_t const chunkSize = (remainingBytes > lz4fWrite->maxWriteSize) ? lz4fWrite->maxWriteSize : remainingBytes;
-
-    /* Compress and write chunk */
-    size_t cSize = LZ4F_compressUpdate(lz4fWrite->cctxPtr,
-                              lz4fWrite->dstBuf, lz4fWrite->dstBufMaxSize,
-                              p, chunkSize,
-                              NULL);
-    if (LZ4F_isError(cSize)) {
-      lz4fWrite->errCode = cSize;
-      return cSize;
+    while (done < size) {
+        size_t const chunk = (size - done > w->chunkSize) ? w->chunkSize : size - done;
+        size_t const cSize = LZ4F_compressUpdate(w->cctx, w->dst, w->dstCapacity, (const char*)buf + done, chunk, NULL);
+        if (LZ4F_isError(cSize)) {
+            w->error = cSize;
+            return cSize;
+        }
+        if (cSize && (fwrite(w->dst, 1, cSize, w->fp) != cSize)) {
+            w->error = LZ4FILE_ERR(io_write);
+            return w->error;
+        }
+        done += chunk;
     }
-
-    if (cSize != 0 && cSize != fwrite(lz4fWrite->dstBuf, 1, cSize, lz4fWrite->fp)) {
-      lz4fWrite->errCode = returnErrorCode(LZ4F_ERROR_io_write);
-      RETURN_ERROR(io_write);
-    }
-
-    /* Update positions */
-    p += chunkSize;
-    remainingBytes -= chunkSize;
-  }
-
-  return size;
+    return size;
 }
 
 LZ4F_errorCode_t LZ4F_writeClose(LZ4_writeFile_t* lz4fWrite)
 {
-  LZ4F_errorCode_t ret;
+    LZ4_writeFile_t* const w = lz4fWrite;
+    LZ4F_errorCode_t result;
+    if (!w) return LZ4FILE_ERR(parameter_null);
 
-  if (lz4fWrite == NULL) {
-    RETURN_ERROR(parameter_null);
-  }
-
-  ret = lz4fWrite->errCode;   /* a previous LZ4F_write() failure leaves the frame incomplete */
-  if (ret == LZ4F_OK_NoError) {
-    size_t endSize;
-    do {   /* dstBuf >= LZ4F_compressBound(0) : a single invocation completes the frame */
-      endSize = LZ4F_compressEnd(lz4fWrite->cctxPtr,
-                                 lz4fWrite->dstBuf, lz4fWrite->dstBufMaxSize,
-                                 NULL);
-      if (LZ4F_isError(endSize)) {
-        ret = endSize;
-        break;
-      }
-      if (endSize != fwrite(lz4fWrite->dstBuf, 1, endSize, lz4fWrite->fp)) {
-        ret = returnErrorCode(LZ4F_ERROR_io_write);
-        break;
-      }
-    } while (endSize == lz4fWrite->dstBufMaxSize);
-  }
-
-  freeWriteFileResources(lz4fWrite);
-  return ret;
+    result = w->error;
+    while (!LZ4F_isError(result)) {
+        /* an invocation which fills dst may leave output for the next one */
+        size_t const cSize = LZ4F_compressEnd(w->cctx, w->dst, w->dstCapacity, NULL);
+        if (LZ4F_isError(cSize)) result = cSize;
+        else if (fwrite(w->dst, 1, cSize, w->fp) != cSize) result = LZ4FILE_ERR(io_write);
+        else if (cSize < w->dstCapacity) break;
+    }
+    LZ4FILE_freeWriter(w);
+    return result;
 }
