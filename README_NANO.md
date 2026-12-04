@@ -9,7 +9,7 @@
 
 A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`lz4/lz4`](https://github.com/lz4/lz4/tree/78e6fdcf6376829e9c83217ae8db38335a270aa3) at commit `78e6fdcf` — keeping the core C compression library (`lib/`: block, HC, frame, file, xxhash; **7 / 11 capabilities**, `scope=core`): **−46.0% in-scope tokens** (`196,997 → 106,483`) and **−60.7% source tokens** excluding kept verbatim files (`269,600 → 105,925`), passing all **31 / 31 frozen behavior checks** and **1 / 1 installation check**.
 
-> The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff HEAD~1 HEAD`.
+> The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff b7afc4c9 d4478bf5` (the upstream snapshot and the rewrite, the first two commits of this repository).
 
 ---
 
@@ -63,9 +63,9 @@ Measured across source and configuration files (excluding tests; tiktoken `cl100
 | **Installation checks** | **1 / 1 pass** | `liblz4` compiles cleanly with CMake/Make |
 | **Performance criteria** | Not measured | `performance=off` for the 2026-12-02 benchmark batch |
 
-### 3.2 Companion Demo Reference
+### 3.2 Project-Page Demo Reference
 
-- The interactive project-page demo at [nanolize.github.io/nanolize-project-page/results/lz4/](https://nanolize.github.io/nanolize-project-page/results/lz4/) showcases equivalence (**6 / 6 byte-identical** block/dictionary/error cases) and C speed benchmarks (`0.93×`–`1.03×` via `gcc 11.4.0 -O3`) on a companion block-compressor run (`e71b4266`). This repository archives the `2026-12-02` `scope=core` run on commit `78e6fdcf` (`31 / 31` checks across block, HC, frame, file, and xxhash).
+- The interactive project-page demo at [nanolize.github.io/nanolize-project-page/results/lz4/](https://nanolize.github.io/nanolize-project-page/results/lz4/) showcases equivalence (**6 / 6 byte-identical** block/dictionary/error cases) and C speed benchmarks (`0.96×`–`1.02×` via `gcc 11.4.0 -O3`) on the code of this repository: the `2026-12-02` `scope=core` run on commit `78e6fdcf` (`31 / 31` checks across block, HC, frame, file, and xxhash).
 
 ---
 
@@ -145,7 +145,7 @@ ls tests/nanolize_contracts/
 - **Scoped to core**: Standalone CLI (`programs/lz4cli.c` etc.), `examples/`, `contrib/gen_manual/`, and `ossfuzz/` omitted under `scope=core`.
 - **Non-functional repo files trimmed**: `.github/`, `doc/`, `Makefile` (root), `NEWS`, `INSTALL`, `SECURITY.md`, and `CODING_STYLE` were removed during nanolization.
 - **Preserved documentation**: Upstream [`README.md`](README.md) is kept at the repository root with a top notice linking here (with links to removed docs/examples/manpages redirected to commit `78e6fdcf`), and [`LICENSE`](LICENSE) is preserved verbatim.
-- **Inspecting exact changes**: Commit 1 (`HEAD~1`) is the unmodified upstream snapshot at `78e6fdcf`; Commit 2 (`HEAD`) applies the nanolized rewrite and documentation.
+- **Inspecting exact changes**: Commit 1 (`b7afc4c9`) is the unmodified upstream snapshot at `78e6fdcf`; Commit 2 (`d4478bf5`) applies the nanolized rewrite and documentation. Later commits change this document only.
 
 ---
 
