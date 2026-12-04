@@ -1,13 +1,13 @@
 # lz4-nano
 
-[![nanolized by nanolize](https://img.shields.io/badge/nanolized_by-nanolize-76B900?style=flat&labelColor=050607)](https://nanolize.github.io/nanolize-project-page/)
+[![nanolized by nanolize](https://img.shields.io/badge/nanolized_by-nanolize-76B900?style=flat&labelColor=050607)](https://nvlabs.github.io/nanolize/)
 [![Upstream](https://img.shields.io/badge/upstream-lz4%2Flz4%4078e6fdcf-050607?style=flat&labelColor=16181B)](https://github.com/lz4/lz4/tree/78e6fdcf6376829e9c83217ae8db38335a270aa3)
 [![Source Tokens](https://img.shields.io/badge/source_tokens-%E2%88%9260.7%25-76B900?style=flat&labelColor=050607)](#2-size--scope-breakdown)
 [![Behavior Checks](https://img.shields.io/badge/behavior_checks-31%2F31_pass-76B900?style=flat&labelColor=050607)](#3-verification--benchmarks)
 [![License](https://img.shields.io/badge/license-BSD--2--Clause_%2F_GPL--2.0%2B-4C7614?style=flat&labelColor=050607)](LICENSE)
-[![Verification Demo](https://img.shields.io/badge/demo-verification_report-76B900?style=flat&labelColor=050607)](https://nanolize.github.io/nanolize-project-page/results/lz4/)
+[![Verification Demo](https://img.shields.io/badge/demo-verification_report-76B900?style=flat&labelColor=050607)](https://nvlabs.github.io/nanolize/results/lz4/)
 
-A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`lz4/lz4`](https://github.com/lz4/lz4/tree/78e6fdcf6376829e9c83217ae8db38335a270aa3) at commit `78e6fdcf` — keeping the core C compression library (`lib/`: block, HC, frame, file, xxhash; **7 / 11 capabilities**, `scope=core`): **−46.0% in-scope tokens** (`196,997 → 106,483`) and **−60.7% source tokens** excluding kept verbatim files (`269,600 → 105,925`), passing all **31 / 31 frozen behavior checks** and **1 / 1 installation check**.
+A [*nanolize*](https://nvlabs.github.io/nanolize/) rewrite of [`lz4/lz4`](https://github.com/lz4/lz4/tree/78e6fdcf6376829e9c83217ae8db38335a270aa3) at commit `78e6fdcf` — keeping the core C compression library (`lib/`: block, HC, frame, file, xxhash; **7 / 11 capabilities**, `scope=core`): **−46.0% in-scope tokens** (`196,997 → 106,483`) and **−60.7% source tokens** excluding kept verbatim files (`269,600 → 105,925`), passing all **31 / 31 frozen behavior checks** and **1 / 1 installation check**.
 
 > The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff b7afc4c9 d4478bf5` (the upstream snapshot and the rewrite, the first two commits of this repository).
 
@@ -21,7 +21,7 @@ A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`l
 | **Base Commit** | [`78e6fdcf6376829e9c83217ae8db38335a270aa3`](https://github.com/lz4/lz4/tree/78e6fdcf6376829e9c83217ae8db38335a270aa3) (`78e6fdcf`) |
 | **License** | BSD 2-Clause (`lib/`) / GPL-2.0-or-later (other files) ([`LICENSE`](LICENSE)) |
 | **Domain / Language** | Extremely fast lossless compression library · C |
-| **Scope** | `core` — **7 / 11** capabilities retained (`6` verified, `1` `program-support` kept verbatim; `4` dropped: `cli`, `examples`, `gen-manual`, `ossfuzz`) |
+| **Scope** | `Selected` (`scope=core`) — **7 / 11** capabilities retained (`6` verified, `1` `program-support` kept verbatim; `4` dropped: `cli`, `examples`, `gen-manual`, `ossfuzz`) |
 | **In-Scope Size (source & config, excl. kept)** | `196,997 → 106,483` tokens (**−46.0%**, 54.05% retained) |
 | **Source-Only Size (excl. kept, incl. unselected)** | `269,600 → 105,925` tokens (**−60.7%**, 39.29% retained) · `24,823 → 8,940` lines (**−64.0%**) · `52 → 11` rewritten/dropped code files |
 | **Kept Verbatim** | `11` files · `23,781` tokens (byte-identical to upstream, incl. `program-support` test helpers) |
@@ -29,8 +29,9 @@ A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`l
 | **Installation Checks** | **1 / 1 passed** (C library build & link) |
 | **Performance Criteria** | Not measured (`performance=off`) |
 | **Run Status** | `succeeded` (no gaps; see [Section 4](#4-verification-scope--known-gaps)) |
+| **Run Cost & Wall Time** | `$118.42` · `1h 34min` |
 | **Harness & Agent** | *nanolize* (`main@e79de5dd`, v0.8.0) · Claude Fable 5.2 (`effort=high`, `scope=core`, `unattended=on`, `pair=on`, `parallel=on`, `untested=rewrite`) · `2026-12-02` |
-| **Interactive Demo** | [nanolize.github.io/nanolize-project-page/results/lz4/](https://nanolize.github.io/nanolize-project-page/results/lz4/) |
+| **Interactive Demo** | [nvlabs.github.io/nanolize/results/lz4/](https://nvlabs.github.io/nanolize/results/lz4/) |
 
 ---
 
@@ -62,10 +63,11 @@ Measured across source and configuration files (excluding tests; tiktoken `cl100
 | **Frozen behavior checks** | **31 / 31 pass** | `630` test cases (`19` designed test files + `4` scenario files with `63` cases under `tests/nanolize_contracts/`, covering block, HC, frame, file, and xxhash APIs) |
 | **Installation checks** | **1 / 1 pass** | `liblz4` compiles cleanly with CMake/Make |
 | **Performance criteria** | Not measured | `performance=off` for the 2026-12-02 benchmark batch |
+| **Run cost & wall time** | `$118.42` · `1h 34min` | End-to-end *nanolize* rewrite run |
 
 ### 3.2 Project-Page Demo Reference
 
-- The interactive project-page demo at [nanolize.github.io/nanolize-project-page/results/lz4/](https://nanolize.github.io/nanolize-project-page/results/lz4/) showcases equivalence (**6 / 6 byte-identical** block/dictionary/error cases) and C speed benchmarks (`0.96×`–`1.02×` via `gcc 11.4.0 -O3`) on the code of this repository: the `2026-12-02` `scope=core` run on commit `78e6fdcf` (`31 / 31` checks across block, HC, frame, file, and xxhash).
+- The interactive project-page demo at [nvlabs.github.io/nanolize/results/lz4/](https://nvlabs.github.io/nanolize/results/lz4/) showcases equivalence (**6 / 6 byte-identical** block/dictionary/error cases) and C speed benchmarks (`0.96×`–`1.02×` via `gcc 11.4.0 -O3`) on the code of this repository: the `2026-12-02` `scope=core` run on commit `78e6fdcf` (`31 / 31` checks across block, HC, frame, file, and xxhash).
 
 ---
 
@@ -151,9 +153,9 @@ ls tests/nanolize_contracts/
 
 ## 7. About *nanolize*, License & Citation
 
-[*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrites a repository from scratch into a nano one — cutting code tokens while preserving selected behaviors under frozen verification.
+[*nanolize*](https://nvlabs.github.io/nanolize/) rewrites a repository from scratch into a nano one — cutting code tokens while preserving selected behaviors under frozen verification.
 
-- **Project Page**: [nanolize.github.io/nanolize-project-page/](https://nanolize.github.io/nanolize-project-page/)
+- **Project Page**: [nvlabs.github.io/nanolize/](https://nvlabs.github.io/nanolize/)
 - **Documentation**: [ggeeyyi.github.io/nanolize-docs/](https://ggeeyyi.github.io/nanolize-docs/)
 - **Organization**: [github.com/nanolize](https://github.com/nanolize)
 

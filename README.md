@@ -1,8 +1,8 @@
 > [!IMPORTANT]
-> **This repository is a [*nanolized*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`lz4/lz4`](https://github.com/lz4/lz4/tree/78e6fdcf6376829e9c83217ae8db38335a270aa3)** (`78e6fdcf`).
+> **This repository is a [*nanolized*](https://nvlabs.github.io/nanolize/) rewrite of [`lz4/lz4`](https://github.com/lz4/lz4/tree/78e6fdcf6376829e9c83217ae8db38335a270aa3)** (`78e6fdcf`).
 > **−46.0% in-scope tokens** (`196,997 → 106,483`; **−60.7%** source-only incl. unselected features `269,600 → 105,925`) · **7 / 11 capabilities kept** (`scope=core`) · **31 / 31 frozen behavior checks pass** · **1 / 1 installation check passes**
 >
-> 👉 **Read [`README_NANO.md`](README_NANO.md)** for full nanolization metrics, verification evidence, differences from upstream, and known gaps, or view the **[interactive verification demo](https://nanolize.github.io/nanolize-project-page/results/lz4/)**.
+> 👉 **Read [`README_NANO.md`](README_NANO.md)** for full nanolization metrics, verification evidence, differences from upstream, and known gaps, or view the **[interactive verification demo](https://nvlabs.github.io/nanolize/results/lz4/)**.
 > The original upstream README is preserved below.
 
 ---
